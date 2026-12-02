@@ -1,0 +1,13 @@
+LN2 = 0.6931471805599453  
+
+
+# -Info about one title -
+class TitleStats:
+    def __init__(self, t, bucket_minutes):
+        self.fast_count = 0
+        self.slow_count = 0
+        self.last_time = t                       # when the counters were last updated
+        self.recent = []                         # times of recent requests
+        self.last_bucket = int(t // bucket_minutes)
+        self.elevated_in_a_row = 0
+        self.shift = False                       # True once a SHIFT is confirmed

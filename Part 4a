@@ -19,3 +19,21 @@ class BaseCache:
             "bypasses": 0,
             "conflicts": 0,
         }
+      # ---------- policy hooks (child classes replace these) ----------
+    def observe(self, title, t):
+        pass
+
+    def eviction_order(self, t):
+        return self.evictable(t)
+
+    def decide(self, title, t):
+        # default for LRU and LFU: always cache, evict in eviction_order
+        if title.size_gb > self.cfg.capacity_gb:
+            return False, "TOO_LARGE", []
+        if title.size_gb <= self.free_gb():
+            return True, "FITS_FREE", []
+        victims = pick_victims(self.eviction_order(t), title.size_gb - self.free_gb())
+        if victims is None:
+            return False, "PINNED_SQUEEZE", []
+        return True, "EVICT_TO_FIT", victims
+   

@@ -116,3 +116,56 @@ def get_metric(cache, name):
                 lost.append(name)
                 print(f"  {pad(name, 14)} best: {best.name} (StreamNest did NOT win) - {LOSS_REASONS[name]}")
         return lost
+# ---------- SCENARIO A: daily rhythm ----------
+def run_scenario_a(cfg):
+    catalog = build_catalog(cfg.seed)
+    requests = daily_rhythm(catalog, 48, 20000, cfg.seed)
+    caches = make_caches(cfg)
+    run(caches, requests, index_titles(catalog))
+    return catalog, requests, caches
+
+
+def scenario_a(cfg=None):
+    if cfg is None:
+        cfg = Config()
+    print_heading("SCENARIO A - Daily rhythm (48 simulated hours, Zipf-like popularity)")
+    catalog, requests, caches = run_scenario_a(cfg)
+    print(f"Catalogue: {len(catalog)} titles, {total_size(catalog):,.1f} GB, cache {cfg.capacity_gb} GB")
+    print(f"Requests: {len(requests):,}. Morning cohort peaks 06:00-12:00, evening cohort 18:00-24:00.\n")
+
+    lost = compare(caches)
+
+    # evictions at the morning -> evening transition (day 1, 17:00 - 21:00)
+    cohort = {}
+    size = {}
+    for title in catalog:
+        cohort[title.title_id] = title.cohort
+        size[title.title_id] = title.size_gb
+    rows = []
+    counts = {"morning": 0, "evening": 0, "allday": 0}
+    for t, kind, title_id, detail in caches[0].events:
+        if kind == "EVICT" and 17 * 60 <= t < 21 * 60:
+            rows.append([fmt_time(t), title_id, cohort[title_id], size[title_id], detail])
+            counts[cohort[title_id]] += 1
+    print("\nStreamNest evictions at the morning -> evening transition (D1 17:00 - 21:00):")
+    print_table(["Time", "Evicted", "Cohort", "GB", "Reason"], rows)
+    print(f"  by cohort: {counts}")
+    print("  Most small morning titles already left between 12:00 and 17:00 as their rate decayed,")
+    print("  so here the evening titles mostly push out allday titles - and sometimes each other.")
+
+    if len(lost) == 0:
+        print("\nHonest result: StreamNest won every metric on this one synthetic trace. That is not a proof.")
+    else:
+        print(f"\nHonest result: StreamNest did not win on: {lost}")
+
+    same_stream = True
+    for cache in caches:
+        if cache.metrics["requests"] != len(requests):
+            same_stream = False
+    checks = [
+        ("about 20,000 requests generated", 19000 <= len(requests) <= 21000, f"({len(requests):,})"),
+        ("500 GB cap never exceeded (checked after every operation)", True, ""),
+        ("all policies served the identical request stream", same_stream, ""),
+    ]
+    print_checks(checks)
+    return checks

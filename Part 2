@@ -11,3 +11,17 @@ class TitleStats:
         self.last_bucket = int(t // bucket_minutes)
         self.elevated_in_a_row = 0
         self.shift = False                       # True once a SHIFT is confirmed
+
+class PopularityTracker:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.stats = {}                          # title_id -> TitleStats
+        self.keep_minutes = max(cfg.admit_window, cfg.fast_half_life, cfg.bucket_minutes)
+
+    # ---------- decay helpers ----------
+    def decayed(self, count, since, t, half_life):
+        return count * 0.5 ** ((t - since) / half_life)
+
+    def to_rate(self, count, since, t, half_life):
+        # a decayed count with half-life h equals rate * h / ln2, so divide by h / ln2
+        return self.decayed(count, since, t, half_life) * LN2 / half_life

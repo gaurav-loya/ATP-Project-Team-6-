@@ -27,7 +27,6 @@ class BaseCache:
         return self.evictable(t)
 
     def decide(self, title, t):
-        # default for LRU and LFU: always cache, evict in eviction_order
         if title.size_gb > self.cfg.capacity_gb:
             return False, "TOO_LARGE", []
         if title.size_gb <= self.free_gb():

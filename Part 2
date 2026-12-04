@@ -1,16 +1,14 @@
 LN2 = 0.6931471805599453  
 
-
-# -Info about one title -
 class TitleStats:
     def __init__(self, t, bucket_minutes):
         self.fast_count = 0
         self.slow_count = 0
-        self.last_time = t                       # when the counters were last updated
-        self.recent = []                         # times of recent requests
+        self.last_time = t                       
+        self.recent = []                         
         self.last_bucket = int(t // bucket_minutes)
         self.elevated_in_a_row = 0
-        self.shift = False                       # True once a SHIFT is confirmed
+        self.shift = False                       
 
 class PopularityTracker:
     def __init__(self, cfg):
@@ -24,3 +22,49 @@ class PopularityTracker:
 
     def to_rate(self, count, since, t, half_life):
         return self.decayed(count, since, t, half_life) * LN2 / half_life
+    
+    def fast_rate(self, title_id, t):
+        if title_id not in self.stats:
+            return 0
+        s = self.stats[title_id]
+        return self.to_rate(s.fast_count, s.last_time, t, self.cfg.fast_half_life)
+
+    def slow_rate(self, title_id, t):
+        if title_id not in self.stats:
+            return 0
+        s = self.stats[title_id]
+        return self.to_rate(s.slow_count, s.last_time, t, self.cfg.slow_half_life)
+
+    def count_between(self, s, start, end):
+        count = 0
+        for request_time in s.recent:
+            if start <= request_time < end:
+                count += 1
+        return count
+
+    
+    def update_buckets(self, s, t):
+        cfg = self.cfg
+        current_bucket = int(t // cfg.bucket_minutes)
+        while s.last_bucket < current_bucket:
+            s.last_bucket += 1
+            boundary = s.last_bucket * cfg.bucket_minutes
+            fast = self.to_rate(s.fast_count, s.last_time, boundary, cfg.fast_half_life)
+            slow = self.to_rate(s.slow_count, s.last_time, boundary, cfg.slow_half_life)
+
+            if s.shift:
+            
+                if fast <= slow:
+                    s.shift = False
+                    s.elevated_in_a_row = 0
+                continue
+
+            in_bucket = self.count_between(s, boundary - cfg.bucket_minutes, boundary)
+            if fast > cfg.spike_ratio * slow and in_bucket >= cfg.min_bucket_requests:
+                s.elevated_in_a_row += 1
+                if s.elevated_in_a_row >= cfg.shift_buckets:
+                    s.shift = True
+            else:
+                s.elevated_in_a_row = 0
+
+

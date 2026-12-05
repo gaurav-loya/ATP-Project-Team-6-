@@ -1,0 +1,71 @@
+import random
+
+class Config:
+    def __init__(self):
+        # cache size
+        self.capacity_gb = 500
+        # fetch cost = base latency + size / bandwidth
+        self.base_latency = 5          # seconds
+        self.bandwidth = 0.5           # GB per second
+
+        # popularity counters (half-lives in minutes)
+        self.fast_half_life = 30
+        self.slow_half_life = 360
+
+        # spike vs shift
+        self.bucket_minutes = 10       # check every 10 minutes
+        self.spike_ratio = 3           # elevated if fast rate > 3 x slow rate
+        self.min_bucket_requests = 5   # ... and at least 5 requests in that bucket
+        self.shift_buckets = 3         # 3 elevated buckets in a row = SHIFT
+        self.spike_blend = 0.25        # how much of a jump we believe when not a SHIFT
+
+        # admission (second-hit rule)
+        self.min_requests_to_admit = 2
+        self.admit_window = 60         # minutes
+ 
+  # contract protection
+        self.protection_minutes = 24 * 60
+
+        # random seed so every run is the same
+        self.seed = 42
+
+
+# ---------- One video title ----------
+class Title:
+    def __init__(self, title_id, size_gb, cohort="allday", release_time=0, protected=False):
+        self.title_id = title_id
+        self.size_gb = size_gb
+        self.cohort = cohort            # morning / evening / allday (used to make traffic)
+        self.release_time = release_time
+        self.protected = protected
+
+
+# ---------- The catalogue: 60 titles, about 1.2 TB ----------
+def build_catalog(seed=42):
+    random.seed(seed)
+
+    # (name, cohort, how many, smallest GB, largest GB)
+    groups = [
+        ("news", "morning", 10, 2, 8),
+        ("kids", "morning", 10, 4, 14),
+        ("movie", "evening", 12, 25, 45),
+        ("series", "evening", 8, 12, 32),
+        ("doc", "allday", 7, 12, 45),
+        ("sport", "allday", 7, 12, 45),
+        ("music", "allday", 6, 6, 35),
+    ]
+
+    catalog = []
+    for name, cohort, count, smallest, largest in groups:
+        for i in range(1, count + 1):
+            # sizes in steps of 0.5 GB
+            size = random.randint(smallest * 2, largest * 2) / 2
+            catalog.append(Title(f"{name}-{i:02d}", size, cohort))
+    return catalog
+
+
+def total_size(catalog):
+    total = 0
+    for title in catalog:
+        total += title.size_gb
+    return total

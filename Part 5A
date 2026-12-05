@@ -1,0 +1,14 @@
+import random
+
+
+# ---------- How busy is the server at this time of day? ----------
+def traffic_level(minute_of_day):
+    hour = minute_of_day / 60
+    if hour < 6:
+        return 0.25     # night
+    elif hour < 12:
+        return 1.0      # morning
+    elif hour < 18:
+        return 0.7      # afternoon
+    else:
+        return 1.3      # evening prime time

@@ -169,3 +169,170 @@ def scenario_a(cfg=None):
     ]
     print_checks(checks)
     return checks
+
+# ---------- SCENARIO B: new release week ----------
+RELEASES = [
+    Title("release-A", 38, "release", 0, True),
+    Title("release-B", 25, "release", 0, True),
+    Title("release-C", 30, "release", 0, True),
+]
+VIRAL = Title("viral-clip", 40, "viral")
+TREND = Title("trend-series", 30, "trend")
+SPIKE_START = 600       # D1 10:00
+SPIKE_END = 620         # 20-minute spike
+TREND_START = 900       # D1 15:00, then sustained
+TREND_RATE = 1.2        # requests per minute
+HOURS_B = 36
+
+
+def build_scenario_b(cfg):
+    catalog = build_catalog(cfg.seed)
+    requests = daily_rhythm(catalog, HOURS_B, 14000, cfg.seed)
+    for release in RELEASES:
+        requests = merge(requests, burst(release.title_id, 0, 60, 1.0))      # launch burst, then quiet
+    requests = merge(requests, burst(VIRAL.title_id, SPIKE_START, SPIKE_END, 3.0))
+    requests = merge(requests, burst(TREND.title_id, TREND_START, HOURS_B * 60, TREND_RATE))
+    catalog = catalog + RELEASES + [VIRAL, TREND]
+    return catalog, requests
+
+
+def print_timeline(rows, start, end):
+    table = []
+    for t, in_bucket, fast, slow, effective, label, cached in rows:
+        if start <= t <= end:
+            table.append([fmt_time(t), in_bucket, f"{fast:.3f}", f"{slow:.3f}", f"{effective:.3f}",
+                          label, cached])
+    print_table(["Bucket end", "Req in bucket", "Fast/min", "Slow/min", "Effective/min",
+                 "Label", "Cached"], table)
+
+
+def scenario_b(cfg=None):
+    if cfg is None:
+        cfg = Config()
+    print_heading("SCENARIO B - New release week (traffic built to test contracts and spike/shift)")
+    catalog, requests = build_scenario_b(cfg)
+    caches = make_caches(cfg)
+    sn = caches[0]
+    tracker = sn.tracker
+    pin_end = cfg.protection_minutes
+
+    # small popular titles: <= 12 GB and in the top 15 during the 2 hours before the spike
+    counts = {}
+    for t, title_id in requests:
+        if SPIKE_START - 120 <= t < SPIKE_START:
+            counts[title_id] = counts.get(title_id, 0) + 1
+    titles = index_titles(catalog)
+    requested = []
+    keys = {}
+    for title_id in counts:
+        requested.append(titles[title_id])
+        keys[title_id] = -counts[title_id]          # minus sign: most requested first
+    small_popular = []
+    for title in sort_titles(requested, keys)[:15]:
+        if title.size_gb <= 12:
+            small_popular.append(title.title_id)
+
+    state = {"always_cached": True, "lowest_at": None, "pinned_at_24h": None, "shift_at": None,
+             "viral_labels": [], "timeline": {VIRAL.title_id: [], TREND.title_id: []}}
+
+    # ---------- called every 10 simulated minutes ----------
+    def on_tick(t):
+        if t < pin_end:
+            for release in RELEASES:
+                if not sn.is_cached(release.title_id):
+                    state["always_cached"] = False
+            others = sn.evictable(t)
+            if state["lowest_at"] is None and len(others) > 0:
+                other_scores = []
+                for title in others:
+                    other_scores.append(score(title, tracker, t, cfg))
+                release_scores = []
+                for title in RELEASES:
+                    release_scores.append(score(title, tracker, t, cfg))
+                if min(release_scores) < min(other_scores):
+                    state["lowest_at"] = t
+        if t == pin_end:
+            state["pinned_at_24h"] = False
+            for release in RELEASES:
+                if sn.is_pinned(release.title_id, t):
+                    state["pinned_at_24h"] = True
+
+        for title in [VIRAL, TREND]:
+            label = tracker.classify(title.title_id, t)
+            in_bucket = tracker.requests_in_window(title.title_id, t - 0.000001, cfg.bucket_minutes)
+            state["timeline"][title.title_id].append(
+                (t, in_bucket, tracker.fast_rate(title.title_id, t), tracker.slow_rate(title.title_id, t),
+                 tracker.effective_rate(title.title_id, t), label, sn.is_cached(title.title_id)))
+            if title == VIRAL and SPIKE_START <= t <= SPIKE_END + 120:
+                state["viral_labels"].append(label)
+            if title == TREND and label == "SHIFT" and state["shift_at"] is None:
+                state["shift_at"] = t
+
+    run(caches, requests, titles, RELEASES, cfg.bucket_minutes, on_tick, HOURS_B * 60)
+
+    # ---------- read results from the event logs ----------
+    releases_evicted_later = []
+    for t, kind, title_id, detail in sn.events:
+        if kind == "EVICT" and title_id in ["release-A", "release-B", "release-C"] and t >= pin_end:
+            releases_evicted_later.append(f"{title_id} at {fmt_time(t)}")
+
+    spike_victims = {}
+    for cache in caches:
+        spike_victims[cache.name] = []
+        for t, kind, title_id, detail in cache.events:
+            if kind == "EVICT" and detail == f"for {VIRAL.title_id}" and title_id in small_popular:
+                spike_victims[cache.name].append(title_id)
+
+    trend_admitted = None
+    trend_evicted_after_shift = False
+    for t, kind, title_id, detail in sn.events:
+        if title_id == TREND.title_id:
+            if kind == "MISS_CACHED" and trend_admitted is None:
+                trend_admitted = t
+            if kind == "EVICT" and state["shift_at"] is not None and t >= state["shift_at"]:
+                trend_evicted_after_shift = True
+
+    # ---------- print what happened ----------
+    print("3 protected releases pushed at t=0 (38, 25 and 30 GB), launch burst for 1 hour, then quiet.")
+    print(f"Viral spike: {VIRAL.title_id} (40 GB) at 3 req/min from {fmt_time(SPIKE_START)} to {fmt_time(SPIKE_END)}.")
+    print(f"Sustained trend: {TREND.title_id} (30 GB) at {TREND_RATE} req/min from {fmt_time(TREND_START)}.\n")
+    compare(caches)
+
+    print(f"\nClassification timeline - {VIRAL.title_id} (spike):")
+    print_timeline(state["timeline"][VIRAL.title_id], SPIKE_START - 10, SPIKE_END + 50)
+    print(f"\nClassification timeline - {TREND.title_id} (sustained trend):")
+    print_timeline(state["timeline"][TREND.title_id], TREND_START - 10, TREND_START + 70)
+
+    if state["lowest_at"] is not None:
+        print(f"\nA protected release became the lowest-scoring cached title at {fmt_time(state['lowest_at'])}.")
+    print(f"Pins expire at {fmt_time(pin_end)}. Release evictions after that: {releases_evicted_later}")
+    print(f"Small popular titles before the spike: {small_popular}")
+    for name in spike_victims:
+        print(f"  {pad(name, 10)} evicted {len(spike_victims[name])} of them for {VIRAL.title_id}: {spike_victims[name]}")
+
+    shift_at = state["shift_at"]
+    if shift_at is not None and trend_admitted is not None:
+        print(f"Trend: SHIFT confirmed at {fmt_time(shift_at)}, first admitted at {fmt_time(trend_admitted)}.")
+        if trend_admitted < shift_at:
+            print("  Honest note: the trend was admitted BEFORE the SHIFT was confirmed - its blended rate")
+            print("  already beat the cheapest victims. SHIFT then gives it full weight, so it stays cached.")
+
+    expected_shift = TREND_START + cfg.shift_buckets * cfg.bucket_minutes
+    checks = [
+        ("(i) protected releases stayed cached for all 24 hours", state["always_cached"], ""),
+        ("(i) ... even after becoming the lowest-scoring titles", state["lowest_at"] is not None, ""),
+        ("(ii) pins released at 24 hours", state["pinned_at_24h"] == False, ""),
+        ("(ii) a release was evicted after its pin expired", len(releases_evicted_later) > 0, ""),
+        ("(iii) 20-minute spike labelled SPIKE, never SHIFT",
+         "SPIKE" in state["viral_labels"] and "SHIFT" not in state["viral_labels"], ""),
+        ("(iii) spike pushed out at most 1 small popular title",
+         len(spike_victims["StreamNest"]) <= 1, f"({len(spike_victims['StreamNest'])} evicted)"),
+        ("(iv) trend labelled SHIFT after exactly 3 elevated buckets",
+         shift_at == expected_shift, f"(expected {fmt_time(expected_shift)})"),
+        ("(iv) trend admitted and kept cached once SHIFT confirmed",
+         trend_admitted is not None and shift_at is not None and trend_admitted <= shift_at + 30
+         and not trend_evicted_after_shift, ""),
+    ]
+    print_checks(checks)
+    return checks
+

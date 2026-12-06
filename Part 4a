@@ -1,0 +1,58 @@
+# ---------- Shared by StreamNest, LRU and LFU ----------
+class BaseCache:
+    name = "Base"
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.contents = {}         # title_id -> Title
+        self.used_gb = 0
+        self.pinned_until = {}     # title_id -> minute the contract pin ends
+        self.events = []           # (time, kind, title_id, detail)
+        self.metrics = {
+            "requests": 0,
+            "hits": 0,
+            "requested_gb": 0,
+            "hit_gb": 0,
+            "gb_fetched": 0,
+            "fetch_seconds": 0,
+            "evictions": 0,
+            "bypasses": 0,
+            "conflicts": 0,
+        }
+      # ---------- policy hooks (child classes replace these) ----------
+    def observe(self, title, t):
+        pass
+
+    def eviction_order(self, t):
+        return self.evictable(t)
+
+    def decide(self, title, t):
+        if title.size_gb > self.cfg.capacity_gb:
+            return False, "TOO_LARGE", []
+        if title.size_gb <= self.free_gb():
+            return True, "FITS_FREE", []
+        victims = pick_victims(self.eviction_order(t), title.size_gb - self.free_gb())
+        if victims is None:
+            return False, "PINNED_SQUEEZE", []
+        return True, "EVICT_TO_FIT", victims
+   def free_gb(self):
+        return self.cfg.capacity_gb - self.used_gb
+
+    def is_cached(self, title_id):
+        return title_id in self.contents
+
+    def is_pinned(self, title_id, t):
+        return title_id in self.pinned_until and t < self.pinned_until[title_id]
+
+    def evictable(self, t):
+        titles = []
+        for title_id in self.contents:
+            if not self.is_pinned(title_id, t):
+                titles.append(self.contents[title_id])
+        return titles
+
+    def hit_rate(self):
+        return self.metrics["hits"] / self.metrics["requests"]
+
+    def byte_hit_rate(self):
+        return self.metrics["hit_gb"] / self.metrics["requested_gb"]

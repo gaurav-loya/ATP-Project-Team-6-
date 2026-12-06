@@ -12,3 +12,74 @@ def traffic_level(minute_of_day):
         return 0.7      # afternoon
     else:
         return 1.3      # evening prime time
+
+        # ---------- How much is each cohort wanted at this time of day? ----------
+def cohort_weight(cohort, minute_of_day):
+    hour = minute_of_day / 60
+    if cohort == "morning":
+        if 6 <= hour < 12:
+            return 1.0
+        return 0.05
+    if cohort == "evening":
+        if 18 <= hour < 24:
+            return 1.0
+        return 0.05
+    return 0.4          # allday
+
+
+# ---------- Zipf-like popularity: rank 1 is the most popular ----------
+def zipf_weight(rank):
+    return 1 / (rank ** 0.8)
+
+
+# ---------- Round a mean like 6.4 to 6 or 7 at random ----------
+def requests_this_minute(mean):
+    count = int(mean)
+    if random.random() < mean - count:
+        count += 1
+    return count
+
+
+# ---------- Pick one title, more popular titles more often ----------
+def pick_weighted(titles, weights, total):
+    target = random.random() * total
+    running = 0
+    for i in range(len(titles)):
+        running += weights[i]
+        if target < running:
+            return titles[i]
+    return titles[-1]
+
+
+# ---------- Scenario A traffic: daily rhythm with morning and evening cohorts ----------
+def daily_rhythm(catalog, hours, target_requests, seed):
+    random.seed(seed)
+
+    # give every title a random popularity rank
+    ranks = list(range(1, len(catalog) + 1))
+    random.shuffle(ranks)
+    base = []
+    for rank in ranks:
+        base.append(zipf_weight(rank))
+
+    minutes = int(hours * 60)
+    total_level = 0
+    for m in range(minutes):
+        total_level += traffic_level(m % 1440)
+    scale = target_requests / total_level
+
+    requests = []        # list of (time, title_id), already in time order
+    for m in range(minutes):
+        count = requests_this_minute(traffic_level(m % 1440) * scale)
+        if count == 0:
+            continue
+        weights = []
+        total = 0
+        for i in range(len(catalog)):
+            w = base[i] * cohort_weight(catalog[i].cohort, m % 1440)
+            weights.append(w)
+            total += w
+        for k in range(count):
+            title = pick_weighted(catalog, weights, total)
+            requests.append((m + (k + 0.5) / count, title.title_id))   # spread inside the minute
+    return requests

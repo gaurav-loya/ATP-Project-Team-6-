@@ -66,5 +66,30 @@ class PopularityTracker:
                     s.shift = True
             else:
                 s.elevated_in_a_row = 0
+    def record(self, title_id, t):
+        cfg = self.cfg
+        if title_id not in self.stats:
+            self.stats[title_id] = TitleStats(t, cfg.bucket_minutes)
+        s = self.stats[title_id]
+
+        self.update_buckets(s, t)
+        s.fast_count = self.decayed(s.fast_count, s.last_time, t, cfg.fast_half_life) + 1
+        s.slow_count = self.decayed(s.slow_count, s.last_time, t, cfg.slow_half_life) + 1
+        s.last_time = t
+
+        s.recent.append(t)
+        while s.recent[0] <= t - self.keep_minutes:
+            s.recent.pop(0)
+
+    def classify(self, title_id, t):
+        if title_id not in self.stats:
+            return "NORMAL"
+        s = self.stats[title_id]
+        self.update_buckets(s, t)
+        if s.shift:
+            return "SHIFT"
+        if s.elevated_in_a_row >= 1:
+            return "SPIKE"
+        return "NORMAL"
 
 

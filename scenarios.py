@@ -405,4 +405,4 @@ def sweep():
         print("Honest note: the sweep does NOT pick our 6 h default on this trace.")
         print("With 1 h the two half-lives (30 vs 60 min) are too close: fast can never reach 3x slow,")
         print("so spikes and shifts would never be detected. 24 h keeps detection possible.")
-        print("Whether to change the default is a team decision - we report, we do not tune.")
+        print("Whether to change the default is a team decision - we report, we do not tune."

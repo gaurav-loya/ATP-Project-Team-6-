@@ -336,3 +336,73 @@ def scenario_b(cfg=None):
     print_checks(checks)
     return checks
 
+# ---------- SCENARIO C: protected squeeze ----------
+def scenario_c(cfg=None):
+    if cfg is None:
+        cfg = Config()
+    print_heading("SCENARIO C - Protected squeeze (edge case)")
+    pinned = []
+    sizes = [100, 100, 100, 90, 80]          # 470 GB of protected releases
+    for i in range(len(sizes)):
+        pinned.append(Title(f"pinned-{i + 1}", sizes[i], "release", 0, True))
+    normal_40 = Title("normal-40gb", 40)
+    late_60 = Title("release-60gb", 60, "release", 30, True)
+    huge = Title("box-set-600gb", 600)
+
+    checks = []
+    for cache in make_caches(cfg):
+        for title in pinned:
+            cache.ingest_release(title, 0)
+        before = list(cache.contents.keys())
+        print(f"\n[{cache.name}] used {cache.used_gb} of {cfg.capacity_gb} GB, free {cache.free_gb()} GB")
+
+        # (a) a 40 GB normal title asked for 3 times (so the second-hit rule is passed too)
+        outcomes = []
+        for t in [10, 11, 12]:
+            outcomes.append(cache.handle_request(normal_40, t))
+        unchanged = list(cache.contents.keys()) == before
+        print(f"  (a) {normal_40.title_id} x3 -> {outcomes}, cache unchanged: {unchanged}")
+        checks.append((f"[{cache.name}] (a) 40 GB request bypassed, cache unchanged",
+                       outcomes == ["MISS_BYPASS"] * 3 and unchanged, ""))
+
+        # (b) a 60 GB protected release that cannot fit
+        stored = cache.ingest_release(late_60, 30)
+        print(f"  (b) {late_60.title_id} pushed -> stored: {stored}, conflicts: {cache.metrics['conflicts']}")
+        checks.append((f"[{cache.name}] (b) 60 GB release rejected as CONTRACT_CONFLICT",
+                       stored == False and cache.metrics["conflicts"] == 1, ""))
+
+        # (c) bigger than the whole cache
+        outcome = cache.handle_request(huge, 40)
+        print(f"  (c) {huge.title_id} -> {outcome}")
+        checks.append((f"[{cache.name}] (c) title over 500 GB bypassed", outcome == "MISS_BYPASS", ""))
+        checks.append((f"[{cache.name}] cap never exceeded", cache.used_gb <= cfg.capacity_gb,
+                       f"(used {cache.used_gb} GB)"))
+    print_checks(checks)
+    return checks
+
+
+# ---------- SWEEP: slow half-life 1 h vs 6 h vs 24 h on scenario A ----------
+def sweep():
+    print_heading("PARAMETER SWEEP - slow half-life on Scenario A (StreamNest)")
+    rows = []
+    results = {}
+    for hours in [1, 6, 24]:
+        cfg = Config()
+        cfg.slow_half_life = hours * 60
+        catalog, requests, caches = run_scenario_a(cfg)
+        sn = caches[0]
+        results[hours] = sn.metrics["fetch_seconds"]
+        rows.append([f"{hours} h", f"{sn.metrics['fetch_seconds']:,.0f}",
+                     f"{sn.hit_rate():.1%}", f"{sn.byte_hit_rate():.1%}"])
+    print_table(["Slow half-life", "Fetch seconds", "Hit rate", "Byte hit rate"], rows)
+
+    best = 1
+    for hours in results:
+        if results[hours] < results[best]:
+            best = hours
+    print(f"\nLowest fetch seconds: {best} h (our default is 6 h).")
+    if best != 6:
+        print("Honest note: the sweep does NOT pick our 6 h default on this trace.")
+        print("With 1 h the two half-lives (30 vs 60 min) are too close: fast can never reach 3x slow,")
+        print("so spikes and shifts would never be detected. 24 h keeps detection possible.")
+        print("Whether to change the default is a team decision - we report, we do not tune.")

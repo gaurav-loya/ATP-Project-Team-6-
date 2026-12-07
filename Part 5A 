@@ -120,4 +120,25 @@ def run(caches, requests, titles, releases=None, tick_minutes=0, on_tick=None, e
     next_release = 0
     next_tick = tick_minutes
  
- 
+  def catch_up(t):
+        nonlocal next_release, next_tick
+        while True:
+            release_due = next_release < len(releases) and releases[next_release].release_time <= t
+            tick_due = on_tick is not None and next_tick <= t
+            if release_due and (not tick_due or releases[next_release].release_time <= next_tick):
+                for cache in caches:
+                    cache.ingest_release(releases[next_release], releases[next_release].release_time)
+                next_release += 1
+            elif tick_due:
+                on_tick(next_tick)
+                next_tick += tick_minutes
+            else:
+                return
+
+    for t, title_id in requests:
+        catch_up(t)
+        for cache in caches:
+            cache.handle_request(titles[title_id], t)
+
+    if end_time is not None:
+        catch_up(end_time)

@@ -1,0 +1,50 @@
+# PART 5 - Main menu: run the demos
+#   python main.py          -> menu
+#   python main.py all      -> scenarios A, B and C
+#   python main.py A        -> one scenario (A, B or C)
+#   python main.py sweep    -> parameter sweep
+
+import sys
+from scenarios import scenario_a, scenario_b, scenario_c, sweep
+
+
+def run_choice(choice):
+    choice = choice.strip().upper()
+    checks = []
+    if choice == "A" or choice == "ALL":
+        checks += scenario_a()
+        print()
+    if choice == "B" or choice == "ALL":
+        checks += scenario_b()
+        print()
+    if choice == "C" or choice == "ALL":
+        checks += scenario_c()
+        print()
+    if choice == "SWEEP":
+        sweep()
+        return
+    if len(checks) == 0:
+        print("Unknown choice. Use A, B, C, all or sweep.")
+        return
+
+    passed = 0
+    for name, ok, detail in checks:
+        if ok:
+            passed += 1
+    print("=" * 78)
+    print(f"SUMMARY: {passed}/{len(checks)} checks passed")
+    for name, ok, detail in checks:
+        if not ok:
+            print(f"  FAILED: {name}")
+
+
+if len(sys.argv) > 1:
+    run_choice(sys.argv[1])
+else:
+    print("StreamNest demo")
+    print("  A     - Daily rhythm")
+    print("  B     - New release week")
+    print("  C     - Protected squeeze")
+    print("  all   - A, B and C")
+    print("  sweep - slow half-life sweep")
+    run_choice(input("Choose: "))

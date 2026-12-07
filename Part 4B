@@ -1,1 +1,25 @@
+# PART 4 - Baselines to compare against: LRU and LFU
 
+from cache import BaseCache
+from policy import sort_titles
+
+
+# ---------- LRU: evict the title used least recently ----------
+class LRUCache(BaseCache):
+    name = "LRU"
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.counter = 0
+        self.last_used = {}      # title_id -> order of last request
+
+    def observe(self, title, t):
+        self.counter += 1
+        self.last_used[title.title_id] = self.counter
+
+    def eviction_order(self, t):
+        titles = self.evictable(t)
+        keys = {}
+        for title in titles:
+            keys[title.title_id] = self.last_used.get(title.title_id, 0)
+        return sort_titles(titles, keys)

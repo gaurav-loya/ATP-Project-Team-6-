@@ -91,5 +91,22 @@ class PopularityTracker:
         if s.elevated_in_a_row >= 1:
             return "SPIKE"
         return "NORMAL"
+    def effective_rate(self, title_id, t):
+        label = self.classify(title_id, t)
+        fast = self.fast_rate(title_id, t)
+        slow = self.slow_rate(title_id, t)
+        if label == "SHIFT":
+            return fast
+
+        return slow + self.cfg.spike_blend * (fast - slow)
+
+    def requests_in_window(self, title_id, t, minutes):
+        if title_id not in self.stats:
+            return 0
+        count = 0
+        for request_time in self.stats[title_id].recent:
+            if t - minutes < request_time <= t:
+                count += 1
+        return count
 
 

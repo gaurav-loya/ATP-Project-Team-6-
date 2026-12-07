@@ -83,7 +83,8 @@ def daily_rhythm(catalog, hours, target_requests, seed):
             title = pick_weighted(catalog, weights, total)
             requests.append((m + (k + 0.5) / count, title.title_id))   # spread inside the minute
     return requests
-    # ---------- Evenly spaced requests for one title (spikes, trends, launches) ----------
+
+   # ---------- Evenly spaced requests for one title (spikes, trends, launches) ----------
 def burst(title_id, start, end, per_minute):
     requests = []
     t = start
@@ -118,3 +119,5 @@ def run(caches, requests, titles, releases=None, tick_minutes=0, on_tick=None, e
         releases = []
     next_release = 0
     next_tick = tick_minutes
+ 
+ 

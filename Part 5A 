@@ -83,3 +83,38 @@ def daily_rhythm(catalog, hours, target_requests, seed):
             title = pick_weighted(catalog, weights, total)
             requests.append((m + (k + 0.5) / count, title.title_id))   # spread inside the minute
     return requests
+    # ---------- Evenly spaced requests for one title (spikes, trends, launches) ----------
+def burst(title_id, start, end, per_minute):
+    requests = []
+    t = start
+    while t < end:
+        requests.append((t, title_id))
+        t += 1 / per_minute
+    return requests
+
+
+# ---------- Merge two time-ordered lists (two pointers) ----------
+def merge(first, second):
+    result = []
+    i = 0
+    j = 0
+    while i < len(first) and j < len(second):
+        if first[i][0] <= second[j][0]:
+            result.append(first[i])
+            i += 1
+        else:
+            result.append(second[j])
+            j += 1
+    result.extend(first[i:])
+    result.extend(second[j:])
+    return result
+
+
+# ---------- Play the requests through every cache ----------
+def run(caches, requests, titles, releases=None, tick_minutes=0, on_tick=None, end_time=None):
+    # releases: protected titles pushed at their release_time (sorted by time)
+    # on_tick:  function called every tick_minutes, used to print timelines
+    if releases is None:
+        releases = []
+    next_release = 0
+    next_tick = tick_minutes

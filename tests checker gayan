@@ -1,0 +1,205 @@
+import random
+from models import Config, Title
+from popularity import PopularityTracker
+from policy import fetch_cost, score_from_rate, should_admit, rank_for_eviction, pick_victims
+from cache import StreamNestCache
+from baselines import LRUCache, LFUCache
+
+cfg = Config()
+results = []
+
+
+def check(name, condition):
+    results.append(condition)
+    if condition:
+        print("OK  ", name)
+    else:
+        print("FAIL", name)
+
+
+def close(a, b, tolerance=0.01):
+    return abs(a - b) <= tolerance
+
+
+def tracker_with(requests):
+    
+    tracker = PopularityTracker(cfg)
+    for t, title_id in requests:
+        tracker.record(title_id, t)
+    return tracker
+
+
+def even(title_id, start, end, per_minute):
+    requests = []
+    t = start
+    while t < end:
+        requests.append((t, title_id))
+        t += 1 / per_minute
+    return requests
+
+
+def labels_at_ticks(title_id, requests, ticks):
+    
+    tracker = PopularityTracker(cfg)
+    labels = {}
+    i = 0
+    for tick in ticks:
+        while i < len(requests) and requests[i][0] < tick:
+            tracker.record(title_id, requests[i][0])
+            i += 1
+        labels[tick] = tracker.classify(title_id, tick)
+    return tracker, labels
+
+
+
+check("fetch cost of 4 GB is 13 s", fetch_cost(4, cfg) == 13)
+check("fetch cost of 40 GB is 85 s", fetch_cost(40, cfg) == 85)
+rate = 0.7
+check("4 GB title scores 3.25 x rate", close(score_from_rate(4, rate, cfg), 3.25 * rate))
+check("40 GB title scores 2.125 x rate", close(score_from_rate(40, rate, cfg), 2.125 * rate))
+ratio = score_from_rate(4, rate, cfg) / score_from_rate(40, rate, cfg)
+check("small title only about 1.53x more valuable per GB (not 10x)", close(ratio, 1.53))
+
+
+old = Title("old", 10)
+new = Title("new", 10)
+tracker = tracker_with([(0, "old"), (1, "old"), (2, "old"), (5, "new")])
+check("second-hit rule: first request is COLD_START",
+      should_admit(new, 5, 0, [old], tracker, cfg)[1] == "COLD_START")
+
+tracker = tracker_with([(0, "old"), (50, "new"), (55, "new")])
+admit, reason, victims = should_admit(new, 55, 0, [old], tracker, cfg)
+check("second-hit rule: second request can be admitted", admit and reason == "VALUE_WINS")
+
+tracker = tracker_with([(0, "old"), (0, "new"), (70, "new")])
+check("second-hit window is 60 minutes",
+      should_admit(new, 70, 0, [old], tracker, cfg)[1] == "COLD_START")
+
+tracker = tracker_with([(0, "new")])
+check("fits in free space: stored without the second-hit rule",
+      should_admit(new, 0, 50, [], tracker, cfg)[1] == "FITS_FREE")
+
+hot = Title("hot", 10)
+tracker = PopularityTracker(cfg)
+for t, title_id in even("hot", 0, 49, 2.0):
+    tracker.record(title_id, t)
+tracker.record("new", 49)
+tracker.record("new", 49.5)
+check("less valuable newcomer is bypassed (LOW_VALUE)",
+      should_admit(new, 50, 0, [hot], tracker, cfg)[1] == "LOW_VALUE")
+
+check("title bigger than 500 GB is TOO_LARGE",
+      should_admit(Title("x", 501), 1, 500, [], tracker, cfg)[1] == "TOO_LARGE")
+check("no evictable room is PINNED_SQUEEZE",
+      should_admit(Title("x", 40), 50, 30, [], tracker_with([(49, "x"), (50, "x")]), cfg)[1] == "PINNED_SQUEEZE")
+
+a = Title("a", 10)
+b = Title("b", 10)
+c = Title("c", 10)
+tracker = tracker_with([(0, "a"), (1, "a"), (2, "a"), (2, "c"), (3, "a"), (3, "b"), (3, "c")])
+order = []
+for title in rank_for_eviction([a, b, c], tracker, 3, cfg):
+    order.append(title.title_id)
+check("eviction ranking: lowest score first", order == ["b", "c", "a"])
+check("pick victims until enough space", pick_victims([b, c, a], 15) == [b, c])
+check("pick victims returns None if not enough", pick_victims([b, c, a], 31) is None)
+
+
+tracker = tracker_with(even("x", 0, 3000, 2.0))
+check("fast rate is per minute", close(tracker.fast_rate("x", 3000), 2.0, 0.06))
+check("slow rate is per minute", close(tracker.slow_rate("x", 3000), 2.0, 0.06))
+check("steady demand is NORMAL", tracker.classify("x", 3000) == "NORMAL")
+
+ticks = []
+for k in range(16):
+    ticks.append(600 + 10 * k)
+tracker, labels = labels_at_ticks("v", even("v", 600, 620, 3.0), ticks)
+spike_labels = list(labels.values())
+check("20-minute spike is labelled SPIKE", labels[610] == "SPIKE" and labels[620] == "SPIKE")
+check("20-minute spike is never SHIFT", "SHIFT" not in spike_labels)
+
+ticks = []
+for k in range(1, 8):
+    ticks.append(900 + 10 * k)
+tracker, labels = labels_at_ticks("s", even("s", 900, 1000, 1.0), ticks)
+check("sustained trend: SPIKE at 910 and 920", labels[910] == "SPIKE" and labels[920] == "SPIKE")
+check("sustained trend: SHIFT at exactly the 3rd bucket (930)", labels[930] == "SHIFT")
+check("SHIFT uses the fast rate", close(tracker.effective_rate("s", 970), tracker.fast_rate("s", 970), 0.0001))
+
+ticks = []
+for k in range(1, 13):
+    ticks.append(10 * k)
+tracker, labels = labels_at_ticks("low", even("low", 0, 120, 0.4), ticks)
+check("4 requests per bucket is never flagged (minimum-count rule)", "SPIKE" not in list(labels.values()))
+check("... even though fast > 3 x slow", tracker.fast_rate("low", 120) > 3 * tracker.slow_rate("low", 120))
+
+tracker = tracker_with(even("s", 0, 60, 1.0))
+check("shift confirmed after a burst", tracker.classify("s", 60) == "SHIFT")
+check("shift ends once demand stops", tracker.classify("s", 300) == "NORMAL")
+
+
+for cache_class in [StreamNestCache, LRUCache, LFUCache]:
+    cache = cache_class(cfg)
+    release = Title("rel", 30, "release", 0, True)
+    cache.ingest_release(release, 0)
+    check(f"{cache.name}: pinned just before 24 h", cache.is_pinned("rel", 1439.9))
+    check(f"{cache.name}: not pinned at exactly 24 h", not cache.is_pinned("rel", 1440))
+
+    cache = cache_class(cfg)
+    sizes = [100, 100, 100, 90, 80]
+    for i in range(len(sizes)):
+        cache.ingest_release(Title(f"p{i}", sizes[i], "release", 0, True), 0)
+    before = list(cache.contents.keys())
+    outcomes = []
+    for t in [1, 2, 3]:
+        outcomes.append(cache.handle_request(Title("n40", 40), t))
+    check(f"{cache.name}: squeezed 40 GB request bypassed, cache unchanged",
+          outcomes == ["MISS_BYPASS"] * 3 and list(cache.contents.keys()) == before)
+    check(f"{cache.name}: 60 GB release rejected",
+          not cache.ingest_release(Title("p60", 60, "release", 5, True), 5))
+    check(f"{cache.name}: a 25 GB title still fits", cache.handle_request(Title("n25", 25), 6) == "MISS_CACHED")
+
+    
+    random.seed(1)
+    cache = cache_class(cfg)
+    titles = []
+    for i in range(80):
+        titles.append(Title(f"t{i}", random.randint(2, 240) / 2))
+    titles.append(Title("huge", 650))
+    t = 0
+    cap_held = True
+    for i in range(4000):
+        t += random.random()
+        if i % 700 == 0:
+            cache.ingest_release(Title(f"r{i}", random.randint(20, 150), "release", t, True), t)
+        cache.handle_request(titles[random.randint(0, len(titles) - 1)], t)
+        if cache.used_gb > cfg.capacity_gb:
+            cap_held = False
+    check(f"{cache.name}: cap held during 4,000 random requests", cap_held)
+
+cache = StreamNestCache(cfg)
+cache.ingest_release(Title("rel", 100, "release", 0, True), 0)
+big = []
+for i in range(4):
+    big.append(Title(f"b{i}", 100))
+for i in range(4):
+    cache.handle_request(big[i], i)
+for t in range(10, 40):
+    cache.handle_request(Title("challenger", 100), t)
+    for title in big:
+        cache.handle_request(title, t + 0.5)
+check("protected title kept even when it is the lowest-scoring", cache.is_cached("rel"))
+
+hits = Title("x", 4)
+cache = StreamNestCache(cfg)
+check("first request is a miss that gets cached", cache.handle_request(hits, 0) == "MISS_CACHED")
+check("second request is a hit", cache.handle_request(hits, 1) == "HIT")
+check("fetch seconds counted for the miss", cache.metrics["fetch_seconds"] == 13)
+
+
+passed = 0
+for result in results:
+    if result:
+        passed += 1
+print()
+print(f"{passed}/{len(results)} tests passed")

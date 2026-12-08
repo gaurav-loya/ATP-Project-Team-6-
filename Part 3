@@ -59,3 +59,56 @@ def sort_titles(titles, keys):
     for pair in pairs:
         result.append(lookup[pair[1]])
     return result
+
+# ---------- Eviction ranking: lowest score goes first ----------
+def rank_for_eviction(titles, tracker, t, cfg):
+    keys = {}
+    for title in titles:
+        keys[title.title_id] = score(title, tracker, t, cfg)
+    return sort_titles(titles, keys)
+
+
+# ---------- Take titles from the front until enough space is freed ----------
+def pick_victims(ordered, needed_gb):
+    victims = []
+    freed = 0
+    if needed_gb <= 0:
+        return victims
+    for title in ordered:
+        victims.append(title)
+        freed += title.size_gb
+        if freed >= needed_gb:
+            return victims
+    return None    # not enough space even if we evict all of them
+
+
+# ---------- Admission: what to do on a miss ----------
+def should_admit(title, t, free_gb, evictable, tracker, cfg):
+    # 1. bigger than the whole cache
+    if title.size_gb > cfg.capacity_gb:
+        return False, "TOO_LARGE", []
+
+    # 2. fits in free space: store it
+    if title.size_gb <= free_gb:
+        return True, "FITS_FREE", []
+
+    # 3. second-hit rule: at least 2 requests in the last 60 minutes
+    recent = tracker.requests_in_window(title.title_id, t, cfg.admit_window)
+    if recent < cfg.min_requests_to_admit:
+        return False, "COLD_START", []
+
+    # 4. lowest-score unprotected victims
+    ranked = rank_for_eviction(evictable, tracker, t, cfg)
+    victims = pick_victims(ranked, title.size_gb - free_gb)
+    if victims is None:
+        return False, "PINNED_SQUEEZE", []
+
+    # 5. admit only if the newcomer is worth more than the victims together
+    new_value = value(title, tracker, t, cfg)
+    victims_value = 0
+    for victim in victims:
+        victims_value += value(victim, tracker, t, cfg)
+    if new_value > victims_value:
+        return True, "VALUE_WINS", victims
+    return False, "LOW_VALUE", []
+ 

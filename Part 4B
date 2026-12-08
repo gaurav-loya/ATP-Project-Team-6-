@@ -23,3 +23,28 @@ class LRUCache(BaseCache):
         for title in titles:
             keys[title.title_id] = self.last_used.get(title.title_id, 0)
         return sort_titles(titles, keys)
+    
+
+# ---------- LFU: evict the title used least often ----------
+class LFUCache(BaseCache):
+    name = "LFU"
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.counter = 0
+        self.frequency = {}      # title_id -> total requests
+        self.last_used = {}
+
+    def observe(self, title, t):
+        self.counter += 1
+        self.frequency[title.title_id] = self.frequency.get(title.title_id, 0) + 1
+        self.last_used[title.title_id] = self.counter
+
+    def eviction_order(self, t):
+        titles = self.evictable(t)
+        keys = {}
+        for title in titles:
+            # least frequent first, ties broken by least recent
+            keys[title.title_id] = [self.frequency.get(title.title_id, 0),
+                                    self.last_used.get(title.title_id, 0)]
+        return sort_titles(titles, keys)

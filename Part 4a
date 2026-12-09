@@ -1,13 +1,12 @@
-# ---------- Shared by StreamNest, LRU and LFU ----------
 class BaseCache:
     name = "Base"
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.contents = {}         # title_id -> Title
+        self.contents = {}        
         self.used_gb = 0
-        self.pinned_until = {}     # title_id -> minute the contract pin ends
-        self.events = []           # (time, kind, title_id, detail)
+        self.pinned_until = {}     
+        self.events = []          
         self.metrics = {
             "requests": 0,
             "hits": 0,
@@ -19,7 +18,6 @@ class BaseCache:
             "bypasses": 0,
             "conflicts": 0,
         }
-      # ---------- policy hooks (child classes replace these) ----------
     def observe(self, title, t):
         pass
 
@@ -56,3 +54,93 @@ class BaseCache:
 
     def byte_hit_rate(self):
         return self.metrics["hit_gb"] / self.metrics["requested_gb"]
+        def handle_request(self, title, t):
+        self.expire_pins(t)
+        self.observe(title, t)
+        m = self.metrics
+        m["requests"] += 1
+        m["requested_gb"] += title.size_gb
+
+        if self.is_cached(title.title_id):
+            m["hits"] += 1
+            m["hit_gb"] += title.size_gb
+            return "HIT"
+
+        m["gb_fetched"] += title.size_gb
+        m["fetch_seconds"] += fetch_cost(title.size_gb, self.cfg)
+
+        admit, reason, victims = self.decide(title, t)
+        if admit:
+            for victim in victims:
+                self.evict(victim, t, title.title_id)
+            self.insert(title)
+            self.log(t, "MISS_CACHED", title.title_id, reason)
+            outcome = "MISS_CACHED"
+        else:
+            m["bypasses"] += 1
+            self.log(t, "MISS_BYPASS", title.title_id, reason)
+            outcome = "MISS_BYPASS"
+
+        self.check_cap()
+        return outcome
+    def ingest_release(self, title, t):
+        self.expire_pins(t)
+        if not self.is_cached(title.title_id):
+            victims = None
+            if title.size_gb <= self.cfg.capacity_gb:
+                # only unprotected titles can be evicted
+                victims = pick_victims(self.eviction_order(t), title.size_gb - self.free_gb())
+            if victims is None:
+                self.metrics["conflicts"] += 1
+                self.log(t, "CONTRACT_CONFLICT", title.title_id,
+                         f"needs {title.size_gb} GB, only {self.free_gb()} GB free")
+                return False
+            for victim in victims:
+                self.evict(victim, t, title.title_id)
+            self.insert(title)
+            self.log(t, "RELEASE_CACHED", title.title_id, f"{title.size_gb} GB")
+
+        pin_end = title.release_time + self.cfg.protection_minutes
+        self.pinned_until[title.title_id] = pin_end
+        self.log(t, "PIN", title.title_id, f"until t={pin_end}")
+        self.check_cap()
+        return True
+    def expire_pins(self, t):
+        finished = []
+        for title_id in self.pinned_until:
+            if t >= self.pinned_until[title_id]:
+                finished.append(title_id)
+        for title_id in finished:
+            del self.pinned_until[title_id]
+            self.log(t, "UNPIN", title_id, "24 h protection over")
+
+    def insert(self, title):
+        self.contents[title.title_id] = title
+        self.used_gb += title.size_gb
+
+    def evict(self, title, t, because_of):
+        del self.contents[title.title_id]
+        self.used_gb -= title.size_gb
+        self.metrics["evictions"] += 1
+        self.log(t, "EVICT", title.title_id, f"for {because_of}")
+
+    def log(self, t, kind, title_id, detail):
+        self.events.append((t, kind, title_id, detail))
+
+    def check_cap(self):
+        assert self.used_gb <= self.cfg.capacity_gb, f"{self.name}: cap exceeded"
+class StreamNestCache(BaseCache):
+    name = "StreamNest"
+
+    def __init__(self, cfg):
+        super().__init__(cfg)
+        self.tracker = PopularityTracker(cfg)
+
+    def observe(self, title, t):
+        self.tracker.record(title.title_id, t)
+
+    def eviction_order(self, t):
+        return rank_for_eviction(self.evictable(t), self.tracker, t, self.cfg)
+
+    def decide(self, title, t):
+        return should_admit(title, t, self.free_gb(), self.evictable(t), self.tracker, self.cfg)
